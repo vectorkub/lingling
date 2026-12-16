@@ -49,6 +49,10 @@ DEFAULTS = {
     # Also ask for a written bullet list under the spoken paragraph, for reading back
     # what went by too fast. It is never read aloud.
     "bullet_summary": True,
+    # Easier to take in and to answer, with or without the summary: a status icon on top
+    # of each answer, and questions asked as clickable options
+    "status_badge": True,
+    "ask_with_buttons": True,
     # auto | say | google | azure | edge | espeak | none
     "voice_engine": "auto",
     # auto | api | cli | none   (none = speak the raw text without summarising)
@@ -194,6 +198,34 @@ Rules for that paragraph only (the rest of your response is unaffected):
   before that section.
 - Skip it only when your whole response is a single short sentence.{bullets}
 </lingling-voice-secretary>"""
+
+BADGE_RULE = """
+Start every response with one status line of a few words, so the outcome shows at a glance:
+✅ done and checked, or simply answered
+⚠️ something failed, is unfinished or is not verified
+❓ you are waiting for the user's answer
+When the last two both apply, show both, ⚠️ first. Never put ✅ next to either of them.
+Write the words after the icon in the same language as the response."""
+
+BUTTONS_RULE = """
+When you need the user to decide or answer something that has a few likely answers, ask with
+the AskUserQuestion tool, so they can click instead of type: two to four options with short
+labels, the one you recommend first, and a question that makes sense on its own. If that
+tool is not available, number the options so the user can reply with a number. This changes
+how you ask, not how often: do not ask about what you can settle yourself."""
+
+STATUS_ICONS_RE = re.compile("[✅⚠❓\ufe0f]")
+
+
+def easy_reading_block(cfg: dict) -> str:
+    """The rules that make answers easier to take in, apart from the summary itself."""
+    rules = [rule for key, rule in (("status_badge", BADGE_RULE),
+                                    ("ask_with_buttons", BUTTONS_RULE)) if cfg.get(key, True)]
+    if not rules:
+        return ""
+    return ("<lingling-easy-reading>\nReading long answers is hard work for this user."
+            + "\n".join(rules) + "\n</lingling-easy-reading>")
+
 
 # Spoken alerts, one set per language. The Thai entries below are Thai because they
 # are read out loud to a Thai listener, not because the source is bilingual — every
@@ -384,6 +416,7 @@ def clean_for_speech(text: str, limit: int, lang: str = "th") -> str:
     text = NUMBERED_LIST_RE.sub(", ", text)           # list number -> a pause
     text = strip_markup(text, lang)
     text = text.replace(SPOKEN_MARKER, " ")
+    text = STATUS_ICONS_RE.sub(" ", text)
     text = re.sub(r"[\[\](){}<>]", " ", text)
     text = re.sub(r"(?:^|\s)[-–—•]\s+", ", ", text)   # bullet -> a pause
     if lang == "th":
@@ -1003,11 +1036,14 @@ def mode_inject(cfg: dict) -> None:
     All this mode does is print one fixed block and stop. There is no slow I/O in it
     to hold up the turn.
     """
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    easy = easy_reading_block(cfg)
+    if easy:
+        print(easy, flush=True)
     if cfg.get("inject_instruction", True):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
         audience = AUDIENCE_HEARD if cfg.get("speak", True) else AUDIENCE_READ
         bullets = BULLET_RULES if cfg.get("bullet_summary", True) else ""
         print(INJECTED_INSTRUCTION.format(audience=audience, marker=SPOKEN_MARKER,

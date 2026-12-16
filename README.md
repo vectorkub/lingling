@@ -65,6 +65,18 @@ The voice and the written summary have separate switches, so you can keep either
 
 With the summary off and the voice on, lingling still speaks, but it has to make its own summary after each longer answer, which takes longer and uses an extra model call.
 
+## Easier to read and answer
+
+Two more things come with it. Each answer starts with a status line, so you know how it went before reading on:
+
+| | |
+|---|---|
+| ✅ | Done |
+| ⚠️ | Something failed, is unfinished or is unchecked |
+| ❓ | Waiting for your answer |
+
+And when Claude needs a decision from you, it asks with clickable options where it can, so you don't have to type. To turn either off, set `"status_badge": false` or `"ask_with_buttons": false` in `~/.claude/thai-secretary.json`.
+
 ## The voice
 
 The voice your computer ships with is rough. On Windows there is no Thai voice at all, so it sounds Thai out with an English mouth; on macOS the Thai voice is an old one, flat and choppy.
