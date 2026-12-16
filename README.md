@@ -83,7 +83,7 @@ The voice your computer ships with is rough. On Windows there is no Thai voice a
 
 So lingling doesn't use it. The first time it runs, it quietly installs a free, natural-sounding voice for both languages, and speaks with that instead. There is nothing for you to do, and nothing else on your computer is touched — it all lives in one folder, `~/.claude/lingling-venv`, and deleting that folder undoes it.
 
-Two things worth knowing. If the Thai voice returns nothing, a second Thai voice (a male one) is tried. The good voice is an online one, so with no internet it falls back to your computer's own voice rather than going quiet. And on Linux, it also needs something to play sound through: `sudo apt install mpg123`.
+Two things worth knowing. If the Thai voice returns nothing, another female voice that speaks Thai is tried, then a male one. The good voice is an online one, so with no internet it falls back to your computer's own voice rather than going quiet. And on Linux, it also needs something to play sound through: `sudo apt install mpg123`.
 
 ## If it's not talking
 

@@ -31,7 +31,10 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+STARTED = time.time()   # to log how long it takes to get the first sound out
 
 DEFAULTS = {
     # Master switch: false turns every part off. The two below are the everyday ones.
@@ -73,9 +76,10 @@ DEFAULTS = {
     "azure_region": "southeastasia",
     "edge_voice": "th-TH-PremwadeeNeural",
     "edge_voice_en": "en-US-AriaNeural",
-    # tried when the Thai voice above returns no audio, which the service sometimes does
-    # for one voice while the others keep working. "" turns this off.
-    "edge_voice_backup": "th-TH-NiwatNeural",
+    # tried in order when the Thai voice above returns no audio, which the service
+    # sometimes does for one voice while the others keep working. A female voice that
+    # also speaks Thai comes first, the male Thai voice last. "" turns this off.
+    "edge_voice_backup": "en-US-EmmaMultilingualNeural,th-TH-NiwatNeural",
     "speaking_rate": 0.85,
     "notify_sounds": True,
     "log": "~/.claude/thai-secretary.log",
@@ -707,6 +711,22 @@ def pick_engine(cfg: dict) -> str:
     return "none"
 
 
+def _play_audio_mci(path: str) -> bool:
+    """Play through winmm from this process. Nothing to start, so no delay before the
+    sound and no gap between the pieces of a long summary."""
+    try:
+        import ctypes
+        send = ctypes.WinDLL("winmm").mciSendStringW
+        if send(f'open "{path}" type mpegvideo alias lingling', None, 0, None):
+            return False
+        try:
+            return send("play lingling wait", None, 0, None) == 0
+        finally:
+            send("close lingling", None, 0, None)
+    except Exception:
+        return False
+
+
 def _play_audio_windows(path: str) -> bool:
     """Play an audio file on Windows through MCI (winmm.dll).
 
@@ -743,6 +763,8 @@ def _play_audio_windows(path: str) -> bool:
 
 
 def play_audio(path: str, cfg: dict) -> None:
+    if sys.platform == "win32" and _play_audio_mci(path):
+        return
     for player in (["afplay", path], ["mpg123", "-q", path],
                    ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path],
                    ["paplay", path], ["aplay", "-q", path]):
@@ -818,39 +840,88 @@ def tts_azure(text: str, cfg: dict, lang: str = "th") -> bool:
         return False
 
 
+# A speech service takes much longer over a long text than over a short one, so a summary
+# is cut into pieces: the first plays while the rest are still being made. The first is
+# the shortest, because that is the wait the listener notices.
+FIRST_PIECE_CHARS = 80
+PIECE_CHARS = 140
+
+
+def split_for_speech(text: str, first: int = FIRST_PIECE_CHARS, rest: int = PIECE_CHARS) -> list[str]:
+    """Cut at punctuation where possible, at a space if a clause is too long. Nothing
+    is dropped or reordered."""
+    clauses = []
+    for clause in re.split(r"(?<=[.!?,])\s+", text.strip()):
+        while len(clause) > rest:
+            cut = clause.rfind(" ", 0, rest + 1)
+            cut = cut if cut > 0 else rest
+            clauses.append(clause[:cut])
+            clause = clause[cut:].strip()
+        if clause:
+            clauses.append(clause)
+    pieces: list[str] = []
+    for clause in clauses:
+        limit = first if len(pieces) <= 1 else rest
+        if pieces and len(pieces[-1]) + 1 + len(clause) <= limit:
+            pieces[-1] += " " + clause
+        else:
+            pieces.append(clause)
+    return pieces
+
+
 def tts_edge(text: str, cfg: dict, lang: str = "th") -> bool:
     exe = find_exe("edge-tts")
     if not exe:
         return False
-    tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
-    tmp.close()
-    try:
-        rate = f'{int((cfg["speaking_rate"] - 1) * 100):+d}%'
-        if lang == "th":
-            voices = [cfg["edge_voice"], cfg.get("edge_voice_backup")]
-        else:
-            voices = [cfg.get("edge_voice_en", "en-US-AriaNeural")]
-        for voice in filter(None, voices):
-            proc = subprocess.run([exe, "--voice", voice, f"--rate={rate}",
-                                   "--text", text, "--write-media", tmp.name],
-                                  capture_output=True, timeout=60)
-            # edge is an online service: the moment the network drops it writes an empty
-            # file and exits quietly. Without this check speak() believes it spoke, and
-            # never walks its fallback chain down to the system voice.
-            if proc.returncode == 0 and os.path.getsize(tmp.name) >= 1024:
-                play_audio(tmp.name, cfg)
-                return True
+    if lang == "th":
+        backups = str(cfg.get("edge_voice_backup") or "").split(",")
+        voices = list(dict.fromkeys([cfg["edge_voice"], *(v.strip() for v in backups)]))
+    else:
+        voices = [cfg.get("edge_voice_en", "en-US-AriaNeural")]
+    voices = [v for v in voices if v]
+    rate = f'{int((cfg["speaking_rate"] - 1) * 100):+d}%'
+    folder = tempfile.mkdtemp(prefix="lingling-")
+
+    def make(number: int, piece: str, order: list[str]) -> tuple[str, str] | None:
+        out = os.path.join(folder, f"{number}.mp3")
+        for voice in order:
+            try:
+                proc = subprocess.run([exe, "--voice", voice, f"--rate={rate}",
+                                       "--text", piece, "--write-media", out],
+                                      capture_output=True, timeout=60)
+                # edge is an online service: the moment the network drops it writes an
+                # empty file and exits quietly. Without this check speak() believes it
+                # spoke, and never walks its fallback chain down to the system voice.
+                if proc.returncode == 0 and os.path.getsize(out) >= 1024:
+                    return out, voice
+            except Exception as exc:
+                log(cfg, f"edge tts failed: {exc}")
             log(cfg, f"edge tts: voice {voice} produced no audio")
-        log(cfg, "edge tts produced no audio (offline?), falling back")
-        return False
+        return None
+
+    try:
+        pieces = split_for_speech(text)
+        first = make(0, pieces[0], voices) if pieces else None
+        if not first:
+            log(cfg, "edge tts produced no audio (offline?), falling back")
+            return False
+        # stay with the voice that just worked
+        voices = list(dict.fromkeys([first[1], *voices]))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            later = [pool.submit(make, n, piece, voices)
+                     for n, piece in enumerate(pieces[1:], start=1)]
+            log(cfg, f"first sound after {time.time() - STARTED:.1f}s ({len(pieces)} pieces)")
+            play_audio(first[0], cfg)
+            for job in later:
+                made = job.result()
+                if made:
+                    play_audio(made[0], cfg)
+        return True
     except Exception as exc:
         log(cfg, f"edge tts failed: {exc}")
         return False
     finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def tts_say(text: str, cfg: dict, lang: str = "th") -> bool:
@@ -932,22 +1003,37 @@ def speak(text: str, cfg: dict, lang: str | None = None) -> None:
                 return
 
 
+def _started_at(pid: int) -> int | None:
+    """Windows only: when a process began. A pid can be reused, a pid together with its
+    start time cannot, and asking takes no time, unlike asking for the command line."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        handle = kernel.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel.GetProcessTimes(handle, *map(ctypes.byref, times)):
+                return None
+            return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        finally:
+            kernel.CloseHandle(handle)
+    except Exception:
+        return None
+
+
 def _is_our_process(pid: int) -> bool:
     """Confirm a PID really belongs to this script before signalling it.
 
     PIDs get recycled. Without this check, the kill could land on some unrelated
-    process of the user's.
+    process of the user's. (Not used on Windows, which has _started_at.)
     """
-    if sys.platform == "win32":
-        # No /proc and no usable ps here, so ask Windows for the command line
-        try:
-            query = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"
-            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
-                                 capture_output=True, text=True, errors="replace",
-                                 timeout=15).stdout
-            return "secretary.py" in (out or "")
-        except Exception:
-            return False
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "ignore")
         return "secretary.py" in cmdline
@@ -964,21 +1050,25 @@ def _is_our_process(pid: int) -> bool:
 def stop_previous(cfg: dict) -> None:
     """Keep utterances from piling on top of each other during rapid turns."""
     pidfile = Path.home() / ".claude" / ".thai-secretary.pid"
+    windows = sys.platform == "win32"
     try:
         if pidfile.exists():
-            old = int(pidfile.read_text().strip())
-            if old != os.getpid() and _is_our_process(old):
-                if sys.platform == "win32":
-                    # The sound comes from a child process, so end the whole tree
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(old)],
-                                   capture_output=True, timeout=15)
-                else:
+            saved = pidfile.read_text().split()
+            old = int(saved[0])
+            if old != os.getpid():
+                if windows:
+                    if len(saved) > 1 and _started_at(old) == int(saved[1]):
+                        # /T: whatever it started for making or playing sound goes too
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(old)],
+                                       capture_output=True, timeout=15)
+                elif _is_our_process(old):
                     os.kill(old, 15)
     except Exception:
         pass
     try:
         pidfile.parent.mkdir(parents=True, exist_ok=True)
-        pidfile.write_text(str(os.getpid()))
+        mine = f"{os.getpid()} {_started_at(os.getpid())}" if windows else str(os.getpid())
+        pidfile.write_text(mine)
     except Exception:
         pass
 
