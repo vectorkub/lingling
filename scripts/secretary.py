@@ -46,6 +46,9 @@ DEFAULTS = {
     # transcript for anyone who did not hear the audio, and is written even while muted
     # (/lingling:summary-on, /lingling:summary-off)
     "inject_instruction": True,
+    # Also ask for a written bullet list under the spoken paragraph, for reading back
+    # what went by too fast. It is never read aloud.
+    "bullet_summary": True,
     # auto | say | google | azure | edge | espeak | none
     "voice_engine": "auto",
     # auto | api | cli | none   (none = speak the raw text without summarising)
@@ -150,6 +153,23 @@ AUDIENCE_READ = """This user wants to get what matters from your answers without
 voice is muted, so they read the final paragraph below instead of hearing it. It has to
 stand on its own: someone who reads nothing else should still know everything that matters."""
 
+BULLET_RULES = """
+
+Directly under that paragraph, leave one blank line and write the same points again as a
+list for the eyes, for anyone who could not keep up with the voice. It is never read aloud:
+
+📋 สรุป
+- <one point>
+- <one point>
+
+Rules for that list:
+- Title it "📋 สรุป" when you answer in Thai and "📋 Summary" otherwise.
+- Two to five bullets, never a paragraph, each about 15 words at most. Use more only if
+  an item from the list above would otherwise be lost.
+- Put what the user has to decide or do, and anything that failed, where it is easy to see.
+- Add no fact that is not in your response.
+- It is the last thing in the message, with nothing after it."""
+
 INJECTED_INSTRUCTION = """<lingling-voice-secretary>
 {audience}
 
@@ -172,7 +192,7 @@ Rules for that paragraph only (the rest of your response is unaffected):
 - Emit it exactly once, after all other content. Never put it inside a code block. If
   another instruction also asks for its own closing section, put this paragraph just
   before that section.
-- Skip it only when your whole response is a single short sentence.
+- Skip it only when your whole response is a single short sentence.{bullets}
 </lingling-voice-secretary>"""
 
 # Spoken alerts, one set per language. The Thai entries below are Thai because they
@@ -937,7 +957,8 @@ def stop_previous(cfg: dict) -> None:
 # explaining this very plugin, say — from being read out as the summary.
 SPOKEN_SEARCH_TAIL = 4000
 SPOKEN_MAX_CHARS = 2000
-SPOKEN_LINE_RE = re.compile(r"(?m)^[ \t>*_-]*" + SPOKEN_MARKER)
+# No "-" in that prefix: a bullet in the written list may start by mentioning the marker
+SPOKEN_LINE_RE = re.compile(r"(?m)^[ \t>*_]*" + SPOKEN_MARKER)
 # Where the spoken paragraph ends if something follows it, such as a written summary
 # footer that another instruction wants in last place.
 SPOKEN_END_RE = re.compile(r"\n[ \t]*\n|\n[ \t]*📋")
@@ -988,8 +1009,9 @@ def mode_inject(cfg: dict) -> None:
         except Exception:
             pass
         audience = AUDIENCE_HEARD if cfg.get("speak", True) else AUDIENCE_READ
+        bullets = BULLET_RULES if cfg.get("bullet_summary", True) else ""
         print(INJECTED_INSTRUCTION.format(audience=audience, marker=SPOKEN_MARKER,
-                                          keep_rules=KEEP_RULES), flush=True)
+                                          keep_rules=KEEP_RULES, bullets=bullets), flush=True)
     # The plugin may have been installed mid-session, after SessionStart already
     # passed. This is the safety net. It normally reads one stamp file and returns,
     # so it holds up nothing.

@@ -25,7 +25,7 @@ That is the point. This plugin is here to evolve you backwards. Work gets easy e
 
 You give Claude Code a task and wander off. When it's done, it **says out loud** what came of it: a sentence or two for a small answer, more for a big one, without dropping failures, warnings or anything you have to decide.
 
-That same summary is also printed at the end of the answer, so if you weren't listening, you can just read it.
+That same summary is also printed at the end of the answer, so if you weren't listening, you can just read it. Under it comes a short `📋` bullet list of the same points for skimming, which is never read aloud. Set `"bullet_summary": false` in `~/.claude/thai-secretary.json` to leave the list out.
 
 It speaks **Thai when Claude answers in Thai, and English when Claude answers in English**. Nothing to switch.
 
