@@ -1,5 +1,5 @@
 ---
-description: Turn the voice secretary back on
+description: Turn the voice back on
 ---
 Run this to turn the voice back on, then report the result in one short line:
 
@@ -11,8 +11,10 @@ PYTHONUTF8=1 "$PY" -c "
 import json,pathlib
 p=pathlib.Path.home()/'.claude'/'thai-secretary.json'
 c=json.loads(p.read_text()) if p.exists() else {}
-c['enabled']=True
+# settings written by 0.4.0 and earlier: enabled=false meant muted
+if c.pop('enabled',None) is False: c.setdefault('speak',False)
+c['speak']=True
 p.parent.mkdir(parents=True,exist_ok=True)
 p.write_text(json.dumps(c,ensure_ascii=False,indent=2))
-print('Voice secretary unmuted.')"
+print('Voice on.')"
 ```

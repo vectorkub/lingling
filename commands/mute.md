@@ -1,5 +1,5 @@
 ---
-description: Silence the voice secretary for now
+description: Silence the voice, the written summary stays
 ---
 Run this to turn the voice off, then report the result in one short line:
 
@@ -11,8 +11,10 @@ PYTHONUTF8=1 "$PY" -c "
 import json,pathlib
 p=pathlib.Path.home()/'.claude'/'thai-secretary.json'
 c=json.loads(p.read_text()) if p.exists() else {}
-c['enabled']=False
+# settings written by 0.4.0 and earlier: enabled=false meant muted
+if c.pop('enabled',None) is False: c.setdefault('speak',False)
+c['speak']=False
 p.parent.mkdir(parents=True,exist_ok=True)
 p.write_text(json.dumps(c,ensure_ascii=False,indent=2))
-print('Voice secretary muted.')"
+print('Voice muted. The written summary stays on.')"
 ```

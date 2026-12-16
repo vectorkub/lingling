@@ -34,13 +34,17 @@ import urllib.request
 from pathlib import Path
 
 DEFAULTS = {
+    # Master switch: false turns every part off. The two below are the everyday ones.
     "enabled": True,
+    # Say things out loud: summaries and alerts (/lingling:mute, /lingling:unmute)
+    "speak": True,
     # auto | th | en  (auto = follow the language Claude answered in)
     "language": "auto",
     # Language for spoken alerts: auto | th | en (auto = the last answer's language)
     "notify_lang": "auto",
     # Have Claude close each answer with the summary line, which doubles as a
-    # transcript for anyone who did not hear the audio
+    # transcript for anyone who did not hear the audio, and is written even while muted
+    # (/lingling:summary-on, /lingling:summary-off)
     "inject_instruction": True,
     # auto | say | google | azure | edge | espeak | none
     "voice_engine": "auto",
@@ -50,7 +54,7 @@ DEFAULTS = {
     "min_chars": 180,          # shorter than this is spoken as-is, no summary
     "skip_under_chars": 40,    # shorter than this is not worth speaking at all
     "max_input_chars": 8000,   # keeps a runaway answer from running up a bill
-    "max_spoken_chars": 600,
+    "max_spoken_chars": 1500,
     "summarizer_timeout": 150, # a cold claude CLI on Windows often needs over 60s
     "say_voice": "Kanya",
     "say_voice_en": "Samantha",
@@ -62,15 +66,41 @@ DEFAULTS = {
     "azure_region": "southeastasia",
     "edge_voice": "th-TH-PremwadeeNeural",
     "edge_voice_en": "en-US-AriaNeural",
+    # tried when the Thai voice above returns no audio, which the service sometimes does
+    # for one voice while the others keep working. "" turns this off.
+    "edge_voice_backup": "th-TH-NiwatNeural",
     "speaking_rate": 0.85,
     "notify_sounds": True,
     "log": "~/.claude/thai-secretary.log",
 }
 
+# What a summary must never lose. One copy, shared by the instruction Claude gets and
+# by the fallback summarizer, so the two paths cannot drift apart.
+SPOKEN_TARGET_CHARS = 1000
+
+KEEP_RULES = f"""What the spoken summary must contain, in this order. Skip an item only when there
+is nothing of that kind:
+1. The answer or the result itself. For a question or a request for information, say what
+   was found, not that somebody looked for it.
+2. Anything that failed, was skipped, or is not verified.
+3. What the listener has to decide or do, including any question they are being asked.
+4. Risks, warnings, deadlines, and anything that cannot be undone.
+5. The numbers and names a decision rests on. Never drop a "not", "never" or "only".
+6. What happens next.
+
+Length follows the material, not a fixed size: one or two sentences for something short,
+three or four for something medium, up to eight for something long with many points.
+Stay under {SPOKEN_TARGET_CHARS} characters. Save space by cutting reasoning, background
+and step-by-step detail, never by cutting an item from the list above. If details worth
+reading are left out, end by saying which ones are on screen."""
+
 SYSTEM_PROMPT_TH = """You are a personal secretary reporting results out loud to your boss.
 
-Summarise what the AI agent just finished doing, in 2-3 conversational sentences.
-Write that summary in Thai. Every rule below applies to the Thai you produce.
+Summarise the AI agent's answer below, so that your boss, who only hears you and never
+reads it, still knows everything that matters. Write the summary in Thai. Every rule
+below applies to the Thai you produce.
+
+""" + KEEP_RULES + """
 
 Rules:
 - Write it to be *heard*, not read: no markdown, no bullets, no emoji, no special characters.
@@ -82,8 +112,6 @@ Rules:
   or library name). Refer to it generically instead — "this plugin", "the tool in use".
 - Talk about punctuation the way people do in conversation, never with the formal Thai
   grammatical names for the marks themselves.
-- Cover three things: what got done, how it turned out, what happens next (skip any that don't apply).
-- If something failed or broke, lead with that plainly. Never paper over a problem.
 - Don't open with "in summary" or "based on the text" — go straight to the result.
 - Pace it naturally: end each sentence with a period and separate clauses with commas,
   roughly every 5-8 words, so the speech engine has somewhere to breathe.
@@ -92,15 +120,16 @@ Reply with the spoken text only, nothing else."""
 
 SYSTEM_PROMPT_EN = """You are a personal secretary reporting results out loud to your boss.
 
-Summarise what the AI agent just finished doing, in 2-3 conversational English sentences.
+Summarise the AI agent's answer below in conversational English, so that your boss, who
+only hears you and never reads it, still knows everything that matters.
+
+""" + KEEP_RULES + """
 
 Rules:
 - Write it to be *heard*, not read: no markdown, no bullets, no emoji, no special characters.
 - Never read out code, long filenames, paths or URLs. Refer to them in the round, like
   "the config file" or "three files under the scripts folder".
 - Keep technical terms people say out loud as they are, don't over-explain them.
-- Cover three things: what got done, how it turned out, what happens next (skip any that don't apply).
-- If something failed or broke, lead with that plainly. Never paper over a problem.
 - Don't open with "In summary" or "Based on the text" — go straight to the result.
 - Pace it naturally: end each sentence with a period and separate clauses with commas,
   roughly every 5-8 words, so the speech engine has somewhere to breathe.
@@ -113,23 +142,36 @@ SYSTEM_PROMPTS = {"th": SYSTEM_PROMPT_TH, "en": SYSTEM_PROMPT_EN}
 # transcript a reader can follow and the text fed straight to TTS, with no second LLM call.
 SPOKEN_MARKER = "🔊"
 
+# How the paragraph reaches the user, depending on whether the voice is on
+AUDIENCE_HEARD = """A text-to-speech secretary reads your answers aloud for this user, who often only listens.
+The spoken paragraph has to stand on its own: someone who never looks at the screen should
+still know everything that matters. It doubles as the written transcript."""
+AUDIENCE_READ = """This user wants to get what matters from your answers without reading all of them. The
+voice is muted, so they read the final paragraph below instead of hearing it. It has to
+stand on its own: someone who reads nothing else should still know everything that matters."""
+
 INJECTED_INSTRUCTION = """<lingling-voice-secretary>
-A text-to-speech secretary reads your answers aloud for this user, and the line below
-doubles as the written transcript for anyone who missed the audio.
+{audience}
 
-End every response with one final line, after all other content, in this exact shape:
+End every response with one final paragraph in this exact shape, starting on its own line:
 
-{marker} <one or two sentences summarising what you just did>
+{marker} <the spoken summary>
 
-Rules for that line only (the rest of your response is unaffected):
+{keep_rules}
+
+Before you finish, compare that paragraph with the rest of your response against the list
+above, and add whatever is missing.
+
+Rules for that paragraph only (the rest of your response is unaffected):
 - Write it in the SAME language as the rest of your response. Answered in Thai, write it
-  in Thai; answered in English, write it in English. Never mix the two in this line.
-- It gets read aloud, so use plain conversational prose: no markdown, no code, no file
-  paths, no URLs, and no emoji other than the leading {marker}.
-- Cover what got done, how it turned out, and what is next. Skip whichever don't apply.
-  If something failed, lead with that.
-- Under 300 characters, with commas between clauses so it reads with natural pauses.
-- Emit it exactly once, as the very last line. Never put it inside a code block.
+  in Thai; answered in English, write it in English. Never mix the two in this paragraph.
+- It is written to be read aloud, so use plain conversational prose: no markdown, no lists, no code,
+  no file paths, no URLs, and no emoji other than the leading {marker}.
+- Keep it a single paragraph with no blank lines, with commas between clauses so it reads
+  with natural pauses.
+- Emit it exactly once, after all other content. Never put it inside a code block. If
+  another instruction also asks for its own closing section, put this paragraph just
+  before that section.
 - Skip it only when your whole response is a single short sentence.
 </lingling-voice-secretary>"""
 
@@ -170,7 +212,13 @@ def load_config() -> dict:
     path = config_path()
     if path.exists():
         try:
-            cfg.update(json.loads(path.read_text(encoding="utf-8")))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            # Up to 0.4.0 muting wrote "enabled": false, which also hid the written
+            # summary. Read that as what the person asked for: no sound.
+            if saved.get("enabled") is False and "speak" not in saved:
+                saved.pop("enabled")
+                saved["speak"] = False
+            cfg.update(saved)
         except Exception:
             pass
     # env override: THAI_SECRETARY_<KEY>
@@ -307,17 +355,16 @@ def strip_markup(text: str, lang: str = "th") -> str:
 PACE_WORDS_RE = re.compile(
     r"(ครับ|ค่ะ|ค่า|จ้ะ|จ้า|นะครับ|นะคะ|แล้ว|เลย)(?!\s*[,.!?ๆฯ])\s+(?=\S)"
 )
-# List numbers like "1. " or "2) " at the start or after a space. Decimals and version
-# numbers survive: this needs whitespace after the dot or bracket, and "3.14" has a
-# digit there instead.
-NUMBERED_LIST_RE = re.compile(r"(?:^|\s)\d{1,2}[.)]\s+")
+# List numbers like "1. " or "2) ", only where they open a line. Matching them anywhere
+# would also eat a number that ends a sentence ("there are 7. ").
+NUMBERED_LIST_RE = re.compile(r"(?m)^[ \t]*\d{1,2}[.)]\s+")
 
 
 def clean_for_speech(text: str, limit: int, lang: str = "th") -> str:
+    text = NUMBERED_LIST_RE.sub(", ", text)           # list number -> a pause
     text = strip_markup(text, lang)
     text = text.replace(SPOKEN_MARKER, " ")
     text = re.sub(r"[\[\](){}<>]", " ", text)
-    text = NUMBERED_LIST_RE.sub(", ", text)           # list number -> a pause
     text = re.sub(r"(?:^|\s)[-–—•]\s+", ", ", text)   # bullet -> a pause
     if lang == "th":
         # Thai is written without spaces between words, so a summary that forgot its
@@ -340,7 +387,7 @@ def summarize_via_api(text: str, cfg: dict, lang: str = "th") -> str | None:
         return None
     payload = json.dumps({
         "model": cfg["model"],
-        "max_tokens": 400,
+        "max_tokens": 1500,
         "system": SYSTEM_PROMPTS.get(lang, SYSTEM_PROMPT_TH),
         "messages": [{"role": "user", "content": text}],
     }).encode("utf-8")
@@ -386,10 +433,25 @@ def summarize_via_cli(text: str, cfg: dict, lang: str = "th") -> str | None:
             env={**os.environ, "THAI_SECRETARY_ENABLED": "false"},
         )
         out = (proc.stdout or "").strip()
+        if proc.returncode != 0:
+            # a failure such as an expired login is printed on stdout: never speak it
+            log(cfg, f"cli summarize failed: exit {proc.returncode}: {out[:200]}")
+            return None
         return out or None
     except Exception as exc:
         log(cfg, f"cli summarize failed: {exc}")
         return None
+
+
+def clip_middle(text: str, limit: int) -> str:
+    """Shorten a long answer from the middle. The conclusion, the open questions and the
+    next steps usually sit at the end, so cutting the tail loses what matters most."""
+    if len(text) <= limit:
+        return text
+    gap = " [... middle left out ...] "
+    room = max(0, limit - len(gap))
+    head = room // 2
+    return text[:head] + gap + text[len(text) - (room - head):]
 
 
 def summarize(text: str, cfg: dict, lang: str = "th") -> str:
@@ -522,7 +584,7 @@ def mode_ensure(cfg: dict) -> None:
     Called from SessionStart, and again at the end of UserPromptSubmit to catch the
     case where the plugin was installed mid-session, after SessionStart had passed.
     """
-    if not install_wanted(cfg):
+    if not cfg.get("speak", True) or not install_wanted(cfg):
         return
     stamp = read_stamp()
     age = time.time() - stamp.get("updated", 0)
@@ -620,7 +682,7 @@ def _play_audio_windows(path: str) -> bool:
     try:
         result = subprocess.run(
             [ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
-            capture_output=True, timeout=60,
+            capture_output=True, timeout=300,
         )
         return result.returncode == 0
     except Exception:
@@ -711,18 +773,23 @@ def tts_edge(text: str, cfg: dict, lang: str = "th") -> bool:
     tmp.close()
     try:
         rate = f'{int((cfg["speaking_rate"] - 1) * 100):+d}%'
-        voice = cfg["edge_voice"] if lang == "th" else cfg.get("edge_voice_en", "en-US-AriaNeural")
-        proc = subprocess.run([exe, "--voice", voice, f"--rate={rate}",
-                               "--text", text, "--write-media", tmp.name],
-                              capture_output=True, timeout=60)
-        # edge is an online service: the moment the network drops it writes an empty
-        # file and exits quietly. Without this check speak() believes it spoke, and
-        # never walks its fallback chain down to the system voice.
-        if proc.returncode != 0 or os.path.getsize(tmp.name) < 1024:
-            log(cfg, "edge tts produced no audio (offline?), falling back")
-            return False
-        play_audio(tmp.name, cfg)
-        return True
+        if lang == "th":
+            voices = [cfg["edge_voice"], cfg.get("edge_voice_backup")]
+        else:
+            voices = [cfg.get("edge_voice_en", "en-US-AriaNeural")]
+        for voice in filter(None, voices):
+            proc = subprocess.run([exe, "--voice", voice, f"--rate={rate}",
+                                   "--text", text, "--write-media", tmp.name],
+                                  capture_output=True, timeout=60)
+            # edge is an online service: the moment the network drops it writes an empty
+            # file and exits quietly. Without this check speak() believes it spoke, and
+            # never walks its fallback chain down to the system voice.
+            if proc.returncode == 0 and os.path.getsize(tmp.name) >= 1024:
+                play_audio(tmp.name, cfg)
+                return True
+            log(cfg, f"edge tts: voice {voice} produced no audio")
+        log(cfg, "edge tts produced no audio (offline?), falling back")
+        return False
     except Exception as exc:
         log(cfg, f"edge tts failed: {exc}")
         return False
@@ -764,7 +831,7 @@ def tts_powershell(text: str, cfg: dict, lang: str = "th") -> bool:
               f"$s.Speak('{safe}')")
     try:
         subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=300)
         return True
     except Exception as exc:
         log(cfg, f"powershell tts failed: {exc}")
@@ -818,6 +885,16 @@ def _is_our_process(pid: int) -> bool:
     PIDs get recycled. Without this check, the kill could land on some unrelated
     process of the user's.
     """
+    if sys.platform == "win32":
+        # No /proc and no usable ps here, so ask Windows for the command line
+        try:
+            query = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                                 capture_output=True, text=True, errors="replace",
+                                 timeout=15).stdout
+            return "secretary.py" in (out or "")
+        except Exception:
+            return False
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "ignore")
         return "secretary.py" in cmdline
@@ -838,7 +915,12 @@ def stop_previous(cfg: dict) -> None:
         if pidfile.exists():
             old = int(pidfile.read_text().strip())
             if old != os.getpid() and _is_our_process(old):
-                os.kill(old, 15)
+                if sys.platform == "win32":
+                    # The sound comes from a child process, so end the whole tree
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(old)],
+                                   capture_output=True, timeout=15)
+                else:
+                    os.kill(old, 15)
     except Exception:
         pass
     try:
@@ -850,27 +932,34 @@ def stop_previous(cfg: dict) -> None:
 
 # ---------------------------------------------------------------- modes
 
-# The summary line always sits at the end, so the search is limited to the tail. That
-# keeps a 🔊 Claude happened to type mid-answer — while explaining this very plugin,
-# say — from being picked up and read out as the summary.
-SPOKEN_SEARCH_TAIL = 1200
-SPOKEN_MAX_CHARS = 800
+# The summary sits at or near the end, so the search is limited to the tail, and the
+# marker has to open a line. That keeps a 🔊 Claude happened to type mid-sentence — while
+# explaining this very plugin, say — from being read out as the summary.
+SPOKEN_SEARCH_TAIL = 4000
+SPOKEN_MAX_CHARS = 2000
+SPOKEN_LINE_RE = re.compile(r"(?m)^[ \t>*_-]*" + SPOKEN_MARKER)
+# Where the spoken paragraph ends if something follows it, such as a written summary
+# footer that another instruction wants in last place.
+SPOKEN_END_RE = re.compile(r"\n[ \t]*\n|\n[ \t]*📋")
 
 
 def extract_spoken_line(message: str) -> str | None:
-    """Pull out the 🔊 line Claude wrote at the end of its answer.
+    """Pull out the 🔊 paragraph Claude wrote at the end of its answer.
 
-    That line does two jobs at once: it is the transcript a reader can follow right
+    That paragraph does two jobs at once: it is the transcript a reader can follow right
     there in the chat, and it is text ready to go straight into TTS without a second
     LLM call. That is what keeps the Stop hook async and free of any delay.
     """
     tail_start = max(0, len(message) - SPOKEN_SEARCH_TAIL)
-    idx = message.rfind(SPOKEN_MARKER, tail_start)
-    if idx == -1:
+    found = [m for m in SPOKEN_LINE_RE.finditer(message) if m.start() >= tail_start]
+    if not found:
         return None
-    spoken = message[idx + len(SPOKEN_MARKER):].strip()
-    spoken = spoken.strip("*_:>- \t")
+    marker = found[-1]
     # Inside a code block means Claude is demonstrating the format, not summarising
+    if message[: marker.start()].count("```") % 2:
+        return None
+    spoken = SPOKEN_END_RE.split(message[marker.end():].strip(), maxsplit=1)[0]
+    spoken = spoken.strip("*_:>- \t\n")
     if not spoken or "```" in spoken or len(spoken) > SPOKEN_MAX_CHARS:
         return None
     return spoken
@@ -893,13 +982,14 @@ def mode_inject(cfg: dict) -> None:
     All this mode does is print one fixed block and stop. There is no slow I/O in it
     to hold up the turn.
     """
-    if not cfg.get("inject_instruction", True):
-        return
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    print(INJECTED_INSTRUCTION.format(marker=SPOKEN_MARKER), flush=True)
+    if cfg.get("inject_instruction", True):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+        audience = AUDIENCE_HEARD if cfg.get("speak", True) else AUDIENCE_READ
+        print(INJECTED_INSTRUCTION.format(audience=audience, marker=SPOKEN_MARKER,
+                                          keep_rules=KEEP_RULES), flush=True)
     # The plugin may have been installed mid-session, after SessionStart already
     # passed. This is the safety net. It normally reads one stamp file and returns,
     # so it holds up nothing.
@@ -921,6 +1011,10 @@ def read_stdin_json() -> dict:
 
 
 def mode_stop(cfg: dict) -> None:
+    # Muted: the written summary is already on screen, and the fallback summarizer
+    # only exists to feed the voice
+    if not cfg.get("speak", True):
+        return
     data = read_stdin_json()
     message = (data.get("last_assistant_message") or "").strip()
     if not message:
@@ -943,7 +1037,7 @@ def mode_stop(cfg: dict) -> None:
         if len(cleaned) < cfg["skip_under_chars"]:
             return
         if len(cleaned) >= cfg["min_chars"]:
-            spoken = summarize(cleaned[: cfg["max_input_chars"]], cfg, lang)
+            spoken = summarize(clip_middle(cleaned, cfg["max_input_chars"]), cfg, lang)
         else:
             spoken = cleaned
 
@@ -967,7 +1061,7 @@ def notify_lang(cfg: dict) -> str:
 
 
 def mode_notify(cfg: dict) -> None:
-    if not cfg.get("notify_sounds", True):
+    if not cfg.get("speak", True) or not cfg.get("notify_sounds", True):
         return
     data = read_stdin_json()
     kind = data.get("notification_type") or data.get("matcher") or ""
@@ -1011,6 +1105,7 @@ def mode_test(cfg: dict) -> None:
     if key:
         print(f"voice th      : {cfg.get(key)}")
         print(f"voice en      : {cfg.get(key + '_en')}")
+    print(f"voice         : {'on' if cfg['speak'] else 'muted (this test still speaks)'}")
     print(f"language      : {cfg['language']} (notify: {cfg['notify_lang']},"
           f" last seen: {recall_lang()})")
     print(f"summarizer    : {cfg['summarizer']}"

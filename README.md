@@ -23,9 +23,9 @@ That is the point. This plugin is here to evolve you backwards. Work gets easy e
 
 ## What it does
 
-You give Claude Code a task and wander off. When it's done, it **says out loud** what it did, in one or two sentences.
+You give Claude Code a task and wander off. When it's done, it **says out loud** what came of it: a sentence or two for a small answer, more for a big one, without dropping failures, warnings or anything you have to decide.
 
-That same sentence is also printed at the end of the answer, so if you weren't listening, you can just read it.
+That same summary is also printed at the end of the answer, so if you weren't listening, you can just read it.
 
 It speaks **Thai when Claude answers in Thai, and English when Claude answers in English**. Nothing to switch.
 
@@ -54,12 +54,16 @@ That's it. Restart Claude Code and it will start talking.
 
 There is nothing to use. Talk to Claude Code the way you always do. It will start talking back.
 
-If you need quiet for a moment:
+The voice and the written summary have separate switches, so you can keep either one:
 
 | | |
 |---|---|
-| `/lingling:mute` | Stop talking |
+| `/lingling:mute` | Stop talking. The summary is still written |
 | `/lingling:unmute` | Start talking again |
+| `/lingling:summary-off` | Stop adding the summary to answers |
+| `/lingling:summary-on` | Add it again |
+
+With the summary off and the voice on, lingling still speaks, but it has to make its own summary after each longer answer, which takes longer and uses an extra model call.
 
 ## The voice
 
@@ -67,7 +71,7 @@ The voice your computer ships with is rough. On Windows there is no Thai voice a
 
 So lingling doesn't use it. The first time it runs, it quietly installs a free, natural-sounding voice for both languages, and speaks with that instead. There is nothing for you to do, and nothing else on your computer is touched — it all lives in one folder, `~/.claude/lingling-venv`, and deleting that folder undoes it.
 
-Two things worth knowing. The good voice is an online one, so with no internet it falls back to your computer's own voice rather than going quiet. And on Linux, it also needs something to play sound through: `sudo apt install mpg123`.
+Two things worth knowing. If the Thai voice returns nothing, a second Thai voice (a male one) is tried. The good voice is an online one, so with no internet it falls back to your computer's own voice rather than going quiet. And on Linux, it also needs something to play sound through: `sudo apt install mpg123`.
 
 ## If it's not talking
 
