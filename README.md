@@ -75,6 +75,8 @@ Two more things come with it. Each answer starts with a status line, so you know
 | ⚠️ | Something failed, is unfinished or is unchecked |
 | ❓ | Waiting for your answer |
 
+When something needs your decision, a numbered list headed `🧭 ต้องตัดสินใจ` ("To decide" in English) sits above the summary, so it is easy to find and answer by number. It is not read aloud, and it is left out when nothing needs deciding. Change the icon with `"decision_emoji"`, or turn the list off with `"decision_list": false`.
+
 And when Claude needs a decision from you, it asks with clickable options where it can, so you don't have to type. To turn either off, set `"status_badge": false` or `"ask_with_buttons": false` in `~/.claude/thai-secretary.json`.
 
 ## The voice

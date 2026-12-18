@@ -55,6 +55,9 @@ DEFAULTS = {
     # Easier to take in and to answer, with or without the summary: a status icon on top
     # of each answer, and questions asked as clickable options
     "status_badge": True,
+    # A numbered list of what the user has to decide, above the summary and never spoken
+    "decision_list": True,
+    "decision_emoji": "🧭",
     "ask_with_buttons": True,
     # auto | say | google | azure | edge | espeak | none
     "voice_engine": "auto",
@@ -197,9 +200,9 @@ Rules for that paragraph only (the rest of your response is unaffected):
   no file paths, no URLs, and no emoji other than the leading {marker}.
 - Keep it a single paragraph with no blank lines, with commas between clauses so it reads
   with natural pauses.
-- Emit it exactly once, after all other content. Never put it inside a code block. If
-  another instruction also asks for its own closing section, put this paragraph just
-  before that section.
+- Emit it exactly once, after all other content, though a list of things to decide, if you
+  write one, sits right above it. Never put it inside a code block. If another instruction
+  also asks for its own closing section, put this paragraph just before that section.
 - Skip it only when your whole response is a single short sentence.{bullets}
 </lingling-voice-secretary>"""
 
@@ -218,12 +221,29 @@ labels, the one you recommend first, and a question that makes sense on its own.
 tool is not available, number the options so the user can reply with a number. This changes
 how you ask, not how often: do not ask about what you can settle yourself."""
 
+DECISION_RULE = """
+When something needs the user to decide or answer, finish the main part of your response with
+a list of every such thing, above any summary paragraph or summary list that follows it:
+
+{emoji} ต้องตัดสินใจ
+1. <the decision as a short question> — <the options>, recommended: <your pick>
+2. <the next decision>
+
+Rules for that list:
+- Title it "{emoji} ต้องตัดสินใจ" when you answer in Thai and "{emoji} To decide" otherwise.
+- One line per decision, at most five, numbered so the user can answer with just a number.
+  Name the options and mark the one you recommend.
+- Leave the list out when nothing needs deciding. Never write "none".
+- Write it even when you also ask the same thing as clickable options: those go away, this stays on screen."""
+
 STATUS_ICONS_RE = re.compile("[✅⚠❓\ufe0f]")
 
 
 def easy_reading_block(cfg: dict) -> str:
     """The rules that make answers easier to take in, apart from the summary itself."""
+    decisions = DECISION_RULE.replace("{emoji}", str(cfg.get("decision_emoji") or "🧭"))
     rules = [rule for key, rule in (("status_badge", BADGE_RULE),
+                                    ("decision_list", decisions),
                                     ("ask_with_buttons", BUTTONS_RULE)) if cfg.get(key, True)]
     if not rules:
         return ""
